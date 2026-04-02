@@ -1,9 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { writeFile, readFile } from 'fs/promises';
-import path from 'path';
 import { supabase } from '@/lib/supabase';
-
-const CSV_PATH = path.join(process.cwd(), 'public', 'data', 'linkedin_profiles_IT Departemen.csv');
 
 // ─── CSV Parser (server-side) ─────────────────────────────────────────────────
 
@@ -70,7 +66,7 @@ function parseCSVToLeads(text: string) {
 
 /**
  * POST /api/csv
- * Upload file CSV: simpan ke public/data/ DAN upsert data ke Supabase
+ * Upload file CSV: upsert data langsung ke Supabase tanpa menyimpan file ke disk
  */
 export async function POST(request: NextRequest) {
     try {
@@ -85,17 +81,15 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: 'File harus berformat .csv' }, { status: 400 });
         }
 
-        // 1. Simpan file ke public/data/
+        // BACA FILE LANGSUNG KE MEMORI, JANGAN GUNAKAN writeFile
         const bytes = await file.arrayBuffer();
         const buffer = Buffer.from(bytes);
-        await writeFile(CSV_PATH, buffer);
-
         const text = buffer.toString('utf-8');
 
-        // 2. Parse CSV
+        // Parse CSV
         const leads = parseCSVToLeads(text);
 
-        // 3. Upsert ke Supabase (conflict on profile_url)
+        // Upsert ke Supabase (conflict on profile_url)
         let upserted = 0;
         const BATCH_SIZE = 50;
 
@@ -109,6 +103,7 @@ export async function POST(request: NextRequest) {
                 });
 
             if (!error) upserted += batch.length;
+            else console.error('Supabase Upsert Error:', error);
         }
 
         return NextResponse.json({
@@ -119,7 +114,7 @@ export async function POST(request: NextRequest) {
         });
     } catch (error) {
         console.error('Error upload CSV:', error);
-        return NextResponse.json({ error: 'Gagal menyimpan file' }, { status: 500 });
+        return NextResponse.json({ error: 'Gagal memproses file' }, { status: 500 });
     }
 }
 
@@ -127,23 +122,45 @@ export async function POST(request: NextRequest) {
 
 /**
  * GET /api/csv
- * Download CSV dari public/data/
+ * Generate CSV langsung dari Supabase (bukan dari file disk)
  */
 export async function GET() {
     try {
-        const fileBuffer = await readFile(CSV_PATH);
+        const { data, error } = await supabase.from('leads').select('*');
+        if (error) throw error;
+        
+        if (!data || data.length === 0) {
+            return NextResponse.json({ error: 'Tidak ada data di database' }, { status: 404 });
+        }
 
-        return new NextResponse(fileBuffer, {
+        const header = ['name', 'jabatan', 'location', 'company', 'email', 'profile_url', 'status', 'notes', 'phone'].join(',');
+        const rows = data.map((lead: any) => {
+            return [
+                `"${lead.name || ''}"`,
+                `"${lead.jabatan || ''}"`,
+                `"${lead.location || ''}"`,
+                `"${lead.company || ''}"`,
+                `"${lead.email || ''}"`,
+                `"${lead.profile_url || ''}"`,
+                `"${lead.status || ''}"`,
+                `"${lead.notes || ''}"`,
+                `"${lead.phone || ''}"`
+            ].join(',');
+        });
+        const csvContent = [header, ...rows].join('\\n');
+
+        return new NextResponse(csvContent, {
             status: 200,
             headers: {
                 'Content-Type'       : 'text/csv; charset=utf-8',
-                'Content-Disposition': 'attachment; filename="linkedin_profiles_IT_Departemen.csv"',
+                'Content-Disposition': 'attachment; filename="linkedin_profiles_export.csv"',
             },
         });
-    } catch {
+    } catch (error) {
+        console.error('Error generate CSV:', error);
         return NextResponse.json(
-            { error: 'File CSV tidak ditemukan. Upload terlebih dahulu.' },
-            { status: 404 }
+            { error: 'Gagal generate CSV dari database.' },
+            { status: 500 }
         );
     }
 }
